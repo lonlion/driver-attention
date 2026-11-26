@@ -98,6 +98,7 @@
         <button id="btnCalib" disabled>🎯 校正正前方</button>
         <button id="btnPrivacy" disabled>🙈 隱藏影像</button>
         <button id="btnReset" disabled>↺ 解除緊急制動 (R)</button>
+        <button id="btnVibe">📳 測試震動</button>
         <label id="localModel" style="display:none"><button type="button" onclick="document.getElementById('localModelInput').click()">📂 選擇本機模型檔</button>
           <input type="file" id="localModelInput" accept=".task" style="display:none"></label>
       </div>
@@ -456,11 +457,27 @@ function initAudio(){
 function setAlarm(s){
   if(!ac) return;
   clearInterval(alarmTimer); gain.gain.value=0;
+  if(navigator.vibrate) navigator.vibrate(0);
   if(s==="NORMAL") return;
   const period = s==="WARNING"?500:200, freq = s==="WARNING"?880:1200;
   osc.frequency.value=freq; let on=false;
-  alarmTimer=setInterval(()=>{ on=!on; gain.gain.value=on?0.08:0; },period/2);
+  alarmTimer=setInterval(()=>{ on=!on; gain.gain.value=on?0.08:0; if(on) buzz(s==="WARNING"?120:180); },period/2);
 }
+
+// ---------- 震動 ----------
+// Android：Vibration API；iPhone 不支援，改用 iOS 18 開關元件的觸覺回饋（只能短震一下，所以用連續短震）
+const hapticBox=document.createElement("label");
+hapticBox.style.cssText="position:absolute;left:-9999px;opacity:0";
+hapticBox.innerHTML='<input type="checkbox" switch>';
+document.body.appendChild(hapticBox);
+function buzz(ms){
+  if(navigator.vibrate) navigator.vibrate(ms);
+  else { try{ hapticBox.click(); }catch(e){} }
+}
+$("btnVibe").onclick=()=>{
+  let n=0; const t=setInterval(()=>{ buzz(150); if(++n>=4) clearInterval(t); },250);
+  addLog("S", navigator.vibrate ? "震動測試（Android 震動）" : "震動測試（iPhone 觸覺回饋，iOS 18 以上才有）");
+};
 
 // ---------- 紀錄 ----------
 function addLog(type,msg){
