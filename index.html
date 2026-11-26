@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>隱私導向列車司機注意力輔助系統 — v0.4</title>
+<title>隱私導向列車司機注意力輔助系統 — v0.5</title>
 <style>
   :root{
     --bg:#0f1419; --panel:#1a2129; --line:#2c3640; --text:#e6edf3; --dim:#8b98a5;
@@ -77,7 +77,7 @@
 </head>
 <body>
 <header>
-  <h1>🚆 列車司機注意力輔助系統｜v0.4</h1>
+  <h1>🚆 列車司機注意力輔助系統｜v0.5</h1>
   <span class="badge">🔒 影像只在本機處理・不儲存・不上傳</span>
 </header>
 
@@ -169,7 +169,7 @@
       <h2>參數設定</h2>
       <label class="row">轉頭門檻 <input type="range" id="sYaw" min="10" max="50" value="25"><span class="val" id="lYaw"></span></label>
       <label class="row">低頭門檻 <input type="range" id="sPitch" min="10" max="45" value="20"><span class="val" id="lPitch"></span></label>
-      <label class="row">閉眼門檻 <input type="range" id="sEye" min="30" max="90" value="55"><span class="val" id="lEye"></span></label>
+      <label class="row">閉眼門檻 <input type="range" id="sEye" min="30" max="90" value="45"><span class="val" id="lEye"></span></label>
       <label class="row">分心多久警報 <input type="range" id="sT1" min="5" max="50" value="20"><span class="val" id="lT1"></span></label>
       <label class="row">警報多久制動 <input type="range" id="sT2" min="10" max="80" value="30"><span class="val" id="lT2"></span></label>
     </div>
@@ -185,7 +185,7 @@
 </main>
 
 <script type="module">
-import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { FaceLandmarker, HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
 const $ = id => document.getElementById(id);
 const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
@@ -246,6 +246,17 @@ $("btnStart").onclick = async () => {
     try{ landmarker=await FaceLandmarker.createFromOptions(fileset,opts("GPU")); }
     catch(e){ console.warn("GPU 失敗，改用 CPU",e); landmarker=await FaceLandmarker.createFromOptions(fileset,opts("CPU")); }
 
+    // 手部偵測（用來判斷「手遮住臉」，例如吃東西、拿手機、揉眼睛）。失敗不影響主功能
+    try{
+      const hb=await fetchFirst([
+        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        "https://cdn.jsdelivr.net/gh/google-ai-edge/mediapipe@master/mediapipe/tasks/testdata/vision/hand_landmarker.task",
+      ]);
+      const ho=d=>({baseOptions:{modelAssetBuffer:hb,delegate:d},runningMode:"VIDEO",numHands:2});
+      try{ handLm=await HandLandmarker.createFromOptions(fileset,ho("GPU")); }
+      catch(e){ handLm=await HandLandmarker.createFromOptions(fileset,ho("CPU")); }
+    }catch(e){ console.warn("手部偵測載入失敗",e); addLog("S","手部偵測載入失敗，遮臉偵測停用"); }
+
     step="④ 開啟鏡頭";
     $("overlayMsg").textContent=step+"…";
     const stream = await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:"user"},audio:false});
@@ -268,7 +279,11 @@ $("btnStart").onclick = async () => {
 };
 
 // 模型：先試網路，再試使用者手動選的本機檔
-let localModelBuf=null;
+let localModelBuf=null, handLm=null, lastHands=[], occludedUntil=0, frameN=0;
+async function fetchFirst(urls){
+  for(const u of urls){ try{ const r=await fetch(u); if(!r.ok) throw 0; return new Uint8Array(await r.arrayBuffer()); }catch(e){} }
+  throw new Error("下載失敗");
+}
 async function loadModel(){
   if(localModelBuf) return localModelBuf;
   const urls=[
@@ -292,7 +307,7 @@ $("localModelInput").addEventListener("change",async e=>{
 
 $("btnCalib").onclick = () => {
   if(!cur.face){ addLog("S","校正失敗：沒偵測到臉"); return; }
-  baseline={yaw:cur.rawYaw,pitch:cur.rawPitch}; autoCalibrated=true;
+  baseline={yaw:cur.rawYaw,pitch:cur.rawPitch}; autoCalibrated=true; earBase=null;
   addLog("S",`已校正正前方（yaw ${cur.rawYaw.toFixed(1)}°, pitch ${cur.rawPitch.toFixed(1)}°）`);
 };
 $("btnPrivacy").onclick = () => {
@@ -339,6 +354,7 @@ function loop(now){
     lastVideoTime=video.currentTime;
     const t0=performance.now();
     const res=landmarker.detectForVideo(video,now);
+    if(handLm && (frameN++%2===0)){ try{ lastHands=handLm.detectForVideo(video,now+0.5).landmarks||[]; }catch(e){} }
     fpsAcc+=performance.now()-t0; fpsN++;
     readResult(res);
     draw(res);
@@ -376,9 +392,27 @@ $("btnMask").onclick=()=>{
   addLog("S",maskMode?"口罩模式開啟：只用上半臉判斷，已重新校正":"口罩模式關閉，已重新校正");
 };
 
+// 眼睛張開程度（EAR）：上下眼瞼距離 ÷ 眼角距離。戴眼鏡時比 AI 的閉眼分數穩定
+function eyeAR(lm){
+  const d=(a,b)=>Math.hypot(lm[a].x-lm[b].x,lm[a].y-lm[b].y);
+  return (d(159,145)/d(33,133) + d(386,374)/d(362,263))/2;
+}
+let earBase=null;
+// 手有沒有蓋在臉上：手部關鍵點落在臉的範圍內就算遮擋
+function handOnFace(lm){
+  if(!lastHands.length) return false;
+  let x0=1,y0=1,x1=0,y1=0; for(const p of lm){ x0=Math.min(x0,p.x); y0=Math.min(y0,p.y); x1=Math.max(x1,p.x); y1=Math.max(y1,p.y); }
+  const mx=(x1-x0)*0.1, my=(y1-y0)*0.1; let n=0;
+  for(const h of lastHands) for(const p of h) if(p.x>x0-mx&&p.x<x1+mx&&p.y>y0-my&&p.y<y1+my) n++;
+  return n>=4;
+}
+
 function readResult(res){
   if(!res.faceLandmarks || res.faceLandmarks.length===0){ cur.face=false; return; }
   cur.face=true;
+  const lm0=res.faceLandmarks[0];
+  if(handOnFace(lm0)) occludedUntil=performance.now()+400;
+  cur.occluded = performance.now()<occludedUntil;
   let a=null;
   if(maskMode) a=upperFaceAngles(res.faceLandmarks[0]);
   else if(res.facialTransformationMatrixes && res.facialTransformationMatrixes[0]) a=headAngles(res.facialTransformationMatrixes[0].data);
@@ -388,19 +422,25 @@ function readResult(res){
     sm.yaw = sm.init ? sm.yaw+(a.yaw-sm.yaw)*al : a.yaw;
     sm.pitch = sm.init ? sm.pitch+(a.pitch-sm.pitch)*al : a.pitch; sm.init=true;
     cur.rawYaw=sm.yaw; cur.rawPitch=sm.pitch;
-    if(!autoCalibrated){ autoCalibrated=true; baseline={yaw:sm.yaw,pitch:sm.pitch}; addLog("S","已自動校正（姿勢不對可以再按「校正正前方」）"); }
+    if(!autoCalibrated){ autoCalibrated=true; earBase=null; baseline={yaw:sm.yaw,pitch:sm.pitch}; addLog("S","已自動校正（姿勢不對可以再按「校正正前方」）"); }
     cur.yaw=sm.yaw-baseline.yaw; cur.pitch=sm.pitch-baseline.pitch;
   }
   if(res.faceBlendshapes && res.faceBlendshapes[0]){
     const c=res.faceBlendshapes[0].categories;
     const get=n=>(c.find(x=>x.categoryName===n)||{score:0}).score;
-    cur.eye=(get("eyeBlinkLeft")+get("eyeBlinkRight"))/2;
+    cur.blink=(get("eyeBlinkLeft")+get("eyeBlinkRight"))/2;
   }
+  // 閉眼分數：取「AI 閉眼分數」和「眼睛張開比例」兩者較嚴重的那個
+  const ear=eyeAR(lm0);
+  if(earBase===null && !cur.occluded) earBase=ear;
+  const ratio = earBase ? ear/earBase : 1;
+  cur.eye=Math.max(cur.blink||0, Math.min(1,Math.max(0,(1-ratio)/0.6)));
 }
 
 // 判斷這一刻是否「沒在看前方」，回傳原因
 function distractedReason(){
   if(!cur.face) return "偵測不到臉";
+  if(cur.occluded) return "臉被手遮住";
   if(Math.abs(cur.yaw)>P.yawTh) return cur.yaw>0?"頭轉向一側":"頭轉向另一側";
   if(Math.abs(cur.pitch)>P.pitchTh) return "低頭／抬頭";
   if(cur.eye>P.eyeTh) return "閉眼";
@@ -616,6 +656,8 @@ function draw(res){
   for(let i=0;i<lm.length;i+=2){
     ctx.fillRect(lm[i].x*canvas.width-1,lm[i].y*canvas.height-1,2,2);
   }
+  ctx.fillStyle="#4aa3ff";
+  for(const h of lastHands) for(const p of h) ctx.fillRect(p.x*canvas.width-3,p.y*canvas.height-3,6,6);
 }
 
 // ---------- 聲音（瀏覽器內合成，不用音檔） ----------
