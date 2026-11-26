@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>隱私導向列車司機注意力輔助系統 — v0.6</title>
+<title>隱私導向列車司機注意力輔助系統 — v0.7</title>
 <style>
   :root{
     --bg:#0f1419; --panel:#1a2129; --line:#2c3640; --text:#e6edf3; --dim:#8b98a5;
@@ -77,7 +77,7 @@
 </head>
 <body>
 <header>
-  <h1>🚆 列車司機注意力輔助系統｜v0.6</h1>
+  <h1>🚆 列車司機注意力輔助系統｜v0.7</h1>
   <span class="badge">🔒 影像只在本機處理・不儲存・不上傳</span>
 </header>
 
@@ -105,6 +105,7 @@
         <button id="btnCalib" disabled>🎯 校正正前方</button>
         <button id="btnPrivacy" disabled>🙈 隱藏影像</button>
         <button id="btnReset" disabled>↺ 解除緊急制動 (R)</button>
+        <button id="btnBand">🔗 連接手環</button>
         <button id="btnVibe">📳 測試震動</button>
         <button id="btnMask">😷 口罩模式：關</button>
         <label id="localModel" style="display:none"><button type="button" onclick="document.getElementById('localModelInput').click()">📂 選擇本機模型檔</button>
@@ -629,7 +630,7 @@ function drawCab(){
   g.fillStyle="#000a"; g.fillRect(f*0.5,f*0.5,f*9.5,f*4.6);
   g.textAlign="left"; g.textBaseline="top";
   g.fillStyle=over?"#ff6b5b":"#fff"; g.font=`800 ${f*2}px sans-serif`; g.fillText(speed.toFixed(0),f,f*0.7);
-  g.font=`600 ${f*0.8}px sans-serif`; g.fillStyle="#bbb"; g.fillText("km/h",f*4.2,f*1.7);
+  const sw=g.measureText(speed.toFixed(0)).width; g.font=`600 ${f*0.8}px sans-serif`; g.fillStyle="#bbb"; g.fillText("km/h",f+sw+f*0.3,f*1.7);
   g.fillStyle=over?"#ff6b5b":"#9fe870"; g.fillText(`速限 ${lim}${over?"  超速！":""}`,f,f*2.9);
   const dStop=ROUTE.stop-pos; g.fillStyle="#fff";
   g.fillText(dStop>0?`停車點 ${dStop>=1000?(dStop/1000).toFixed(2)+" km":Math.round(dStop)+" m"}`:`超過停車點 ${Math.round(-dStop)} m`,f,f*3.9);
@@ -645,6 +646,7 @@ function setState(s){
   const T={NORMAL:["注意中","視線朝向前方"],WARNING:["⚠ 警報","請注意前方，或做任何操作解除"],INTERVENE:["⛔ 緊急制動","系統已自動介入，停車後按 R 解除"]};
   $("lampText").textContent=T[s][0]; $("lampSub").textContent=T[s][1];
   setAlarm(s);
+  bandSend({NORMAL:0,WARNING:1,INTERVENE:2}[s]);
 }
 function updateUI(now){
   $("speedBig").textContent=speed.toFixed(0);
@@ -745,9 +747,46 @@ function buzz(ms){
   else { try{ hapticBox.click(); }catch(e){} }
 }
 $("btnVibe").onclick=()=>{
+  if(band.ch){ bandSend(3,true); addLog("S","手環震動測試"); }
   let n=0; const t=setInterval(()=>{ buzz(150); if(++n>=4) clearInterval(t); },250);
   addLog("S", navigator.vibrate ? "震動測試（Android 震動）" : "震動測試（iPhone 觸覺回饋，iOS 18 以上才有）");
 };
+
+// ---------- 藍牙震動手環（ESP32）：只傳一個數字 0 注意中／1 警報／2 緊急制動／3 測試，不傳任何影像 ----------
+const BAND_SVC="6e5a0001-7a1e-4f3b-9c2d-1a2b3c4d5e6f";
+const BAND_CHR="6e5a0002-7a1e-4f3b-9c2d-1a2b3c4d5e6f";
+const band={ch:null,dev:null,busy:false,next:null,last:null};
+async function connectBand(){
+  if(!navigator.bluetooth){ addLog("S","這個瀏覽器不支援網頁藍牙：請用電腦或 Android 的 Chrome 開啟"); return; }
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"MuBu"}],optionalServices:[BAND_SVC]});
+    dev.addEventListener("gattserverdisconnected",()=>{
+      band.ch=null; $("btnBand").textContent="🔗 連接手環"; addLog("S","手環已斷線");
+    });
+    const srv=await dev.gatt.connect();
+    const svc=await srv.getPrimaryService(BAND_SVC);
+    band.ch=await svc.getCharacteristic(BAND_CHR); band.dev=dev; band.last=null;
+    $("btnBand").textContent="✅ 手環已連線";
+    addLog("S","手環已連線："+dev.name);
+    bandSend({NORMAL:0,WARNING:1,INTERVENE:2}[state],true);
+  }catch(e){ addLog("S","手環連線失敗："+e.message); }
+}
+$("btnBand").onclick=()=>{
+  if(band.ch && band.dev){ band.dev.gatt.disconnect(); return; }
+  connectBand();
+};
+// 一次只送一筆，送的時候又有新狀態就排隊，避免藍牙忙線錯誤
+async function bandSend(v,force){
+  if(!band.ch || v===undefined) return;
+  if(!force && v===band.last) return;
+  band.last=v;
+  if(band.busy){ band.next=v; return; }
+  band.busy=true;
+  try{ await band.ch.writeValue(new Uint8Array([v])); }
+  catch(e){ console.warn("手環傳送失敗",e); }
+  band.busy=false;
+  if(band.next!==null){ const n=band.next; band.next=null; band.last=null; bandSend(n,true); }
+}
 
 // ---------- 紀錄 ----------
 function addLog(type,msg){
