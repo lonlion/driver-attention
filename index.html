@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>隱私導向列車司機注意力輔助系統 — v0.5</title>
+<title>隱私導向列車司機注意力輔助系統 — v0.6</title>
 <style>
   :root{
     --bg:#0f1419; --panel:#1a2129; --line:#2c3640; --text:#e6edf3; --dim:#8b98a5;
@@ -77,7 +77,7 @@
 </head>
 <body>
 <header>
-  <h1>🚆 列車司機注意力輔助系統｜v0.5</h1>
+  <h1>🚆 列車司機注意力輔助系統｜v0.6</h1>
   <span class="badge">🔒 影像只在本機處理・不儲存・不上傳</span>
 </header>
 
@@ -363,6 +363,7 @@ function loop(now){
 
   updateLogic(now);
   updateTrain(dt);
+  updateSound();
   updateUI(now);
   requestAnimationFrame(loop);
 }
@@ -407,10 +408,26 @@ function handOnFace(lm){
   return n>=4;
 }
 
+// 小窗裡實際「看得到」的範圍（影像用 cover 填滿，超出方框的部分被裁掉）
+// 回傳正規化座標 {x0,x1,y0,y1}；只有這個範圍內的臉和手才算數
+function visibleCrop(){
+  const box=$("pip").getBoundingClientRect(), vw=video.videoWidth, vh=video.videoHeight;
+  if(!vw||!vh||!box.width) return {x0:0,x1:1,y0:0,y1:1};
+  const sc=Math.max(box.width/vw, box.height/vh);
+  const hw=(box.width/sc)/vw/2, hh=(box.height/sc)/vh/2;
+  return {x0:0.5-hw, x1:0.5+hw, y0:0.5-hh, y1:0.5+hh};
+}
+const inCrop=(p,c)=>p.x>=c.x0&&p.x<=c.x1&&p.y>=c.y0&&p.y<=c.y1;
+
 function readResult(res){
-  if(!res.faceLandmarks || res.faceLandmarks.length===0){ cur.face=false; return; }
+  const crop=visibleCrop();
+  lastHands=lastHands.map(h=>h.filter(p=>inCrop(p,crop))).filter(h=>h.length);
+  // 臉要在方框內：鼻尖和兩眼都看得到才算（多張臉時取第一張在框內的）
+  const faces=(res.faceLandmarks||[]).filter(f=>inCrop(f[1],crop)&&inCrop(f[33],crop)&&inCrop(f[263],crop));
+  if(faces.length===0){ cur.face=false; return; }
+  if(faces[0]!==res.faceLandmarks[0]){ res={...res, faceLandmarks:faces}; }
   cur.face=true;
-  const lm0=res.faceLandmarks[0];
+  const lm0=faces[0];
   if(handOnFace(lm0)) occludedUntil=performance.now()+400;
   cur.occluded = performance.now()<occludedUntil;
   let a=null;
@@ -662,10 +679,50 @@ function draw(res){
 
 // ---------- 聲音（瀏覽器內合成，不用音檔） ----------
 let ac=null, osc=null, gain=null, alarmTimer=null;
+let windG=null, windF=null, sqG=null, sqO1=null, sqO2=null, noiseBuf=null, lastNotch=0;
 function initAudio(){
   ac=new (window.AudioContext||window.webkitAudioContext)();
   gain=ac.createGain(); gain.gain.value=0; gain.connect(ac.destination);
   osc=ac.createOscillator(); osc.type="square"; osc.frequency.value=880; osc.connect(gain); osc.start();
+  // 白噪音（風切、洩氣聲共用）
+  noiseBuf=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+  const d=noiseBuf.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+  // 風切聲：噪音 → 帶通濾波（速度越快頻率越高）→ 音量跟速度走
+  const n=ac.createBufferSource(); n.buffer=noiseBuf; n.loop=true;
+  windF=ac.createBiquadFilter(); windF.type="bandpass"; windF.frequency.value=400; windF.Q.value=0.7;
+  windG=ac.createGain(); windG.gain.value=0;
+  n.connect(windF); windF.connect(windG); windG.connect(ac.destination); n.start();
+  // EB 煞車尖叫：兩個高頻音 + 抖動（模擬車輪和閘瓦的金屬摩擦）
+  sqG=ac.createGain(); sqG.gain.value=0; sqG.connect(ac.destination);
+  sqO1=ac.createOscillator(); sqO1.type="sawtooth"; sqO1.frequency.value=3150;
+  sqO2=ac.createOscillator(); sqO2.type="sine"; sqO2.frequency.value=4230;
+  const bp=ac.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=3600; bp.Q.value=3;
+  const lfo=ac.createOscillator(); lfo.frequency.value=7; const lfoG=ac.createGain(); lfoG.gain.value=90;
+  lfo.connect(lfoG); lfoG.connect(sqO1.frequency); lfoG.connect(sqO2.frequency);
+  sqO1.connect(bp); sqO2.connect(bp); bp.connect(sqG);
+  sqO1.start(); sqO2.start(); lfo.start();
+}
+// EB 一觸發：一聲「噗嘶——」的排氣聲
+function airBurst(){
+  if(!ac) return;
+  const s=ac.createBufferSource(); s.buffer=noiseBuf;
+  const hp=ac.createBiquadFilter(); hp.type="highpass"; hp.frequency.value=1800;
+  const g=ac.createGain(); const t=ac.currentTime;
+  g.gain.setValueAtTime(0.35,t); g.gain.exponentialRampToValueAtTime(0.001,t+1.4);
+  s.connect(hp); hp.connect(g); g.connect(ac.destination); s.start(t); s.stop(t+1.5);
+}
+function updateSound(){
+  if(!ac) return;
+  const t=ac.currentTime, v=speed/130;
+  // 風切：速度的 1.5 次方，加速時再大聲一點
+  const w=Math.min(0.22, Math.pow(v,1.5)*0.18*(notch===1?1.35:1));
+  windG.gain.setTargetAtTime(w,t,0.25);
+  windF.frequency.setTargetAtTime(300+v*1400,t,0.3);
+  // EB 尖叫：緊急制動中且還在動才叫，快停時最大聲（真實煞車也是低速最尖）
+  const sq = (notch===-2 && speed>0.5) ? 0.05+0.07*(1-Math.min(1,speed/80)) : 0;
+  sqG.gain.setTargetAtTime(sq,t,sq?0.05:0.15);
+  if(notch===-2 && lastNotch!==-2 && speed>0.5) airBurst();
+  lastNotch=notch;
 }
 function setAlarm(s){
   if(!ac) return;
