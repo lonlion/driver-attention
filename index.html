@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>隱私導向列車司機注意力輔助系統 — 偵測模組 v0.1</title>
+<title>隱私導向列車司機注意力輔助系統 — v0.4</title>
 <style>
   :root{
     --bg:#0f1419; --panel:#1a2129; --line:#2c3640; --text:#e6edf3; --dim:#8b98a5;
@@ -18,9 +18,11 @@
   @media(max-width:900px){main{grid-template-columns:1fr}}
   .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
   .panel h2{font-size:14px;color:var(--dim);margin:0 0 10px;font-weight:600}
-  #stage{position:relative;width:100%;aspect-ratio:4/3;background:#000;border-radius:8px;overflow:hidden}
-  #stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
-  #stage.privacy video{opacity:0}
+  #stage{position:relative;width:100%;aspect-ratio:16/10;background:#000;border-radius:8px;overflow:hidden}
+  #cab{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #pip{position:absolute;right:8px;top:8px;width:28%;aspect-ratio:4/3;border-radius:6px;overflow:hidden;background:#000;border:2px solid #fff6;z-index:3}
+  #pip video,#pip canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+  #stage.privacy #pip video{opacity:0}
   #overlayMsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:15px;text-align:center;padding:20px}
   .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
   button{background:#26313c;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}
@@ -62,18 +64,20 @@
   #stage{border:4px solid var(--green);transition:border-color .2s}
   body.s-WARNING #stage{border-color:var(--yellow)}
   body.s-INTERVENE #stage{border-color:var(--red)}
-  #hud{position:absolute;left:8px;top:8px;background:#000a;padding:4px 10px;border-radius:6px;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;z-index:2}
+  #hud{position:absolute;left:8px;bottom:8px;background:#000a;padding:4px 10px;border-radius:6px;font-size:14px;font-weight:700;z-index:2}
+  #overlayMsg{z-index:4;background:#000b}
   @media(max-width:900px){
     main{padding:10px;gap:10px}
     header{padding:10px}
     header h1{font-size:15px}
-    #stage{aspect-ratio:auto;height:38vh}
+    #stage{aspect-ratio:auto;height:44vh}
+    #pip{width:34%}
   }
 </style>
 </head>
 <body>
 <header>
-  <h1>🚆 列車司機注意力輔助系統｜偵測模組 v0.1</h1>
+  <h1>🚆 列車司機注意力輔助系統｜v0.4</h1>
   <span class="badge">🔒 影像只在本機處理・不儲存・不上傳</span>
 </header>
 
@@ -81,10 +85,13 @@
   <!-- 左：鏡頭 -->
   <div class="col">
     <div class="panel">
-      <h2>鏡頭（左右鏡像顯示）</h2>
+      <h2>駕駛視角（右上小窗：司機鏡頭，鏡像顯示）</h2>
       <div id="stage">
-        <video id="video" playsinline muted></video>
-        <canvas id="canvas"></canvas>
+        <canvas id="cab"></canvas>
+        <div id="pip">
+          <video id="video" playsinline muted></video>
+          <canvas id="canvas"></canvas>
+        </div>
         <div id="overlayMsg">按「啟動系統」開啟鏡頭<br>第一次載入 AI 模型需要幾秒鐘</div>
         <div id="hud">待機</div>
       </div>
@@ -99,6 +106,7 @@
         <button id="btnPrivacy" disabled>🙈 隱藏影像</button>
         <button id="btnReset" disabled>↺ 解除緊急制動 (R)</button>
         <button id="btnVibe">📳 測試震動</button>
+        <button id="btnMask">😷 口罩模式：關</button>
         <label id="localModel" style="display:none"><button type="button" onclick="document.getElementById('localModelInput').click()">📂 選擇本機模型檔</button>
           <input type="file" id="localModelInput" accept=".task" style="display:none"></label>
       </div>
@@ -127,12 +135,18 @@
     </div>
 
     <div class="panel">
-      <h2>模擬列車</h2>
+      <h2>模擬列車｜示範區間 3.2 km（路線為示意，非真實路段）</h2>
       <div style="display:flex;align-items:baseline;gap:8px">
         <div id="speedBig">0</div><div style="color:var(--dim)">km/h</div>
         <div id="notch" style="margin-left:auto;color:var(--dim);font-size:14px">N</div>
       </div>
-      <div class="hint">這裡只是測試用的簡易列車，之後會接進台鐵模擬器取代。</div>
+      <div class="grid2" style="margin-top:8px">
+        <div class="kv"><div class="k">目前速限</div><div class="v" id="vLimit">–</div></div>
+        <div class="kv"><div class="k">距停車位置</div><div class="v" id="vStop">–</div></div>
+      </div>
+      <div class="hint" id="riskTip" style="margin-top:8px"></div>
+      <div class="btns"><button id="btnRestart">⟲ 回到起站重新開始</button></div>
+      <div class="hint" style="margin-top:6px">區間內有一段 70 km/h 彎道。接近減速區段時，系統會把「分心容許時間」縮短，提早警報。</div>
     </div>
 
     <div class="panel">
@@ -278,7 +292,7 @@ $("localModelInput").addEventListener("change",async e=>{
 
 $("btnCalib").onclick = () => {
   if(!cur.face){ addLog("S","校正失敗：沒偵測到臉"); return; }
-  baseline={yaw:cur.rawYaw,pitch:cur.rawPitch};
+  baseline={yaw:cur.rawYaw,pitch:cur.rawPitch}; autoCalibrated=true;
   addLog("S",`已校正正前方（yaw ${cur.rawYaw.toFixed(1)}°, pitch ${cur.rawPitch.toFixed(1)}°）`);
 };
 $("btnPrivacy").onclick = () => {
@@ -293,6 +307,7 @@ window.addEventListener("keydown",e=>{
   if(["ArrowUp","ArrowDown"," "].includes(e.key)) e.preventDefault();
   keys[e.key.toLowerCase()]=true;
   if(e.key==="r"||e.key==="R"){ resetEB(); return; }
+  if(e.key==="Home"){ restart(); return; }
   const isOp=["arrowup","arrowdown","w","s"," "].includes(e.key.toLowerCase());
   if(isOp && state==="WARNING") acknowledge();
 });
@@ -344,14 +359,37 @@ function headAngles(m){
   return {yaw,pitch};
 }
 
+// 口罩模式：只用上半臉（眼睛、額頭、臉頰外緣）估頭部角度，不靠被口罩遮住的鼻子和嘴巴
+let maskMode=false; const sm={yaw:0,pitch:0,init:false};
+function upperFaceAngles(lm){
+  const L=lm[234], R=lm[454], eL=lm[33], eR=lm[263], top=lm[10];
+  const mid={x:(eL.x+eR.x)/2,y:(eL.y+eR.y)/2};
+  const r=(mid.x-L.x)/Math.max(1e-6,(R.x-L.x));                 // 0.5 = 正面
+  const yaw=Math.asin(Math.max(-1,Math.min(1,(r-0.5)*2)))*180/Math.PI;
+  const eyeDist=Math.hypot(eR.x-eL.x,eR.y-eL.y);
+  const q=(mid.y-top.y)/Math.max(1e-6,eyeDist);                // 低頭時額頭看起來變長
+  return {yaw:-yaw, pitch:q*60};
+}
+$("btnMask").onclick=()=>{
+  maskMode=!maskMode; sm.init=false; autoCalibrated=false;     // 換算法後重新校正
+  $("btnMask").textContent=maskMode?"😷 口罩模式：開":"😷 口罩模式：關";
+  addLog("S",maskMode?"口罩模式開啟：只用上半臉判斷，已重新校正":"口罩模式關閉，已重新校正");
+};
+
 function readResult(res){
   if(!res.faceLandmarks || res.faceLandmarks.length===0){ cur.face=false; return; }
   cur.face=true;
-  if(res.facialTransformationMatrixes && res.facialTransformationMatrixes[0]){
-    const a=headAngles(res.facialTransformationMatrixes[0].data);
-    cur.rawYaw=a.yaw; cur.rawPitch=a.pitch;
-    if(!autoCalibrated){ autoCalibrated=true; baseline={yaw:a.yaw,pitch:a.pitch}; addLog("S","已自動校正（姿勢不對可以再按「校正正前方」）"); }
-    cur.yaw=a.yaw-baseline.yaw; cur.pitch=a.pitch-baseline.pitch;
+  let a=null;
+  if(maskMode) a=upperFaceAngles(res.faceLandmarks[0]);
+  else if(res.facialTransformationMatrixes && res.facialTransformationMatrixes[0]) a=headAngles(res.facialTransformationMatrixes[0].data);
+  if(a){
+    // 平滑化（指數移動平均），減少抖動誤判
+    const al=0.35;
+    sm.yaw = sm.init ? sm.yaw+(a.yaw-sm.yaw)*al : a.yaw;
+    sm.pitch = sm.init ? sm.pitch+(a.pitch-sm.pitch)*al : a.pitch; sm.init=true;
+    cur.rawYaw=sm.yaw; cur.rawPitch=sm.pitch;
+    if(!autoCalibrated){ autoCalibrated=true; baseline={yaw:sm.yaw,pitch:sm.pitch}; addLog("S","已自動校正（姿勢不對可以再按「校正正前方」）"); }
+    cur.yaw=sm.yaw-baseline.yaw; cur.pitch=sm.pitch-baseline.pitch;
   }
   if(res.faceBlendshapes && res.faceBlendshapes[0]){
     const c=res.faceBlendshapes[0].categories;
@@ -377,9 +415,10 @@ function updateLogic(now){
   if(state==="NORMAL"){
     if(reason){
       if(distractStart===null) distractStart=now;
-      if((now-distractStart)/1000>=P.t1){
+      const t1=effT1();
+      if((now-distractStart)/1000>=t1){
         state="WARNING"; warnStart=now; counts.warn++;
-        addLog("W",`警報：${reason}超過 ${P.t1}s（車速 ${speed.toFixed(0)} km/h）`);
+        addLog("W",`警報：${reason}超過 ${t1}s${risk.on?"（前方減速區段，提早警報）":""}（車速 ${speed.toFixed(0)} km/h，位置 ${(pos/1000).toFixed(2)} km）`);
         setState("WARNING");
       }
     }else distractStart=null;
@@ -403,7 +442,38 @@ function resetEB(){
   addLog("S","緊急制動已解除"); toNormal();
 }
 
-// ---------- 簡易列車 ----------
+// ---------- 簡易列車＋示範區間 ----------
+// 路線（單位 m）：速限區段、彎道曲率、停車位置。路線為示意，非真實路段。
+const ROUTE={
+  stop:3200,
+  limits:[ {from:0,v:60}, {from:400,v:110}, {from:2050,v:70}, {from:2650,v:90} ],
+  curves:[ {from:2100,to:2600,k:1/600} ],   // 右彎，半徑 600 m
+  platformFrom:3080, platformTo:3260,
+};
+const BRAKE_MS2=3.0/3.6;                    // 常用制動 3.0 km/h/s 換成 m/s²
+let pos=0, arrived=false, overrunLogged=false;
+const risk={on:false,text:""};
+
+function limitAt(s){ let v=ROUTE.limits[0].v; for(const L of ROUTE.limits) if(s>=L.from) v=L.v; return v; }
+function curvAt(s){ for(const c of ROUTE.curves) if(s>=c.from&&s<=c.to) return c.k; return 0; }
+// 前方第一個「比現在慢」的目標（降速點或停車點）
+function nextTarget(){
+  const now=limitAt(pos);
+  for(const L of ROUTE.limits) if(L.from>pos && L.v<now) return {at:L.from,v:L.v,name:`速限 ${L.v}`};
+  if(pos<ROUTE.stop) return {at:ROUTE.stop,v:0,name:"停車位置"};
+  return null;
+}
+// 風險評估：照目前速度，剩下的距離扣掉煞車距離還有多少餘裕
+function updateRisk(){
+  const t=nextTarget(); risk.on=false; risk.text="";
+  if(!t) return;
+  const v=speed/3.6, vt=t.v/3.6;
+  const need = v>vt ? (v*v-vt*vt)/(2*BRAKE_MS2) : 0;
+  const margin=(t.at-pos)-need;
+  if(v>vt && margin<250){ risk.on=true; risk.text=`⚠ 前方 ${Math.round(t.at-pos)} m ${t.name}，煞車餘裕剩 ${Math.max(0,Math.round(margin))} m：分心容許時間縮短`; }
+}
+function effT1(){ return risk.on ? Math.min(P.t1,0.8) : P.t1; }
+
 function updateTrain(dt){
   if(state==="INTERVENE"){ notch=-2; }
   else if(keys["arrowup"]||keys["w"]) notch=1;
@@ -412,6 +482,103 @@ function updateTrain(dt){
   // 加速度 km/h/s：加速 2.5、常用制動 -3.0、緊急制動 -4.5、惰行 -0.15
   const a = notch===1?2.5 : notch===-1?-3.0 : notch===-2?-4.5 : -0.15;
   speed=Math.max(0,Math.min(130,speed+a*dt));
+  pos+=speed/3.6*dt;
+  updateRisk();
+  // 停車判定
+  if(!arrived && speed<0.3 && pos>ROUTE.platformFrom){
+    arrived=true; const err=pos-ROUTE.stop;
+    addLog("S",`停車！停車位置誤差 ${err>=0?"+":""}${err.toFixed(1)} m${Math.abs(err)<=1?"（完美）":Math.abs(err)<=5?"（合格）":""}`);
+  }
+  if(!overrunLogged && pos>ROUTE.platformTo){ overrunLogged=true; addLog("I","冒進！超過月台範圍"); }
+}
+function restart(){
+  pos=0; speed=0; arrived=false; overrunLogged=false;
+  if(state!=="NORMAL") toNormal();
+  addLog("S","回到起站");
+}
+$("btnRestart").onclick=restart;
+
+// ---------- 駕駛視角繪圖 ----------
+const cab=$("cab"), cx2=cab.getContext("2d");
+function fitCab(){ const r=cab.getBoundingClientRect(), d=Math.min(2,window.devicePixelRatio||1);
+  cab.width=Math.max(1,r.width*d); cab.height=Math.max(1,r.height*d); drawCab(); }
+new ResizeObserver(fitCab).observe(cab);
+
+function drawCab(){
+  const W=cab.width, H=cab.height, g=cx2; if(W<2) return;
+  const hz=H*0.42, zNear=4, K=(H-hz)*zNear, EYE=2.6; // 螢幕 y = hz + K/z；司機眼高 2.6 m
+  const scale=z=>(K/z)/EYE;                          // 該距離每公尺幾像素
+  // 彎道側向偏移：沿路線積分曲率（每 5 m 一格）
+  const STEP=5, offs=[0]; let slope=0, off=0;
+  for(let s=0;s<620;s+=STEP){ slope+=curvAt(pos+s)*STEP; off+=slope*STEP; offs.push(off); }
+  const lat=z=>{ const i=Math.min(offs.length-2,Math.floor(z/STEP)), t=z/STEP-i; return offs[i]+(offs[i+1]-offs[i])*t; };
+  const X=(z,m)=>W/2+(lat(z)+m)*scale(z), Y=z=>hz+K/z;
+  // 天空、地面
+  let sky=g.createLinearGradient(0,0,0,hz); sky.addColorStop(0,"#6fa8dc"); sky.addColorStop(1,"#cfe2f3");
+  g.fillStyle=sky; g.fillRect(0,0,W,hz);
+  let gr=g.createLinearGradient(0,hz,0,H); gr.addColorStop(0,"#7a9a5a"); gr.addColorStop(1,"#4e6b33");
+  g.fillStyle=gr; g.fillRect(0,hz,W,H-hz);
+  // 遠山
+  g.fillStyle="#8aa3b8"; g.beginPath(); g.moveTo(0,hz);
+  for(let x=0;x<=W;x+=W/12) g.lineTo(x,hz-H*0.03-Math.abs(Math.sin(x/W*7+1))*H*0.05); g.lineTo(W,hz); g.fill();
+  // 道碴
+  const zs=[]; for(let z=zNear;z<600;z*=1.06) zs.push(z);
+  g.fillStyle="#8b8378"; g.beginPath();
+  zs.forEach((z,i)=>{ const x=X(z,-1.6),y=Y(z); i?g.lineTo(x,y):g.moveTo(x,y); });
+  [...zs].reverse().forEach(z=>g.lineTo(X(z,1.6),Y(z))); g.fill();
+  // 月台（右側）
+  const pz0=ROUTE.platformFrom-pos, pz1=ROUTE.platformTo-pos;
+  if(pz1>zNear && pz0<600){
+    const a=Math.max(zNear,pz0), b=Math.min(600,pz1), pts=[];
+    for(let z=a;z<=b;z+=Math.max(1,z*0.05)) pts.push(z); pts.push(b);
+    g.fillStyle="#b9b3a8"; g.beginPath();
+    pts.forEach((z,i)=>{ const x=X(z,1.9),y=Y(z)-1.0*scale(z); i?g.lineTo(x,y):g.moveTo(x,y); });
+    [...pts].reverse().forEach(z=>g.lineTo(X(z,6),Y(z)-1.0*scale(z))); g.fill();
+    g.strokeStyle="#f1c40f"; g.lineWidth=Math.max(1,W/400); g.beginPath();
+    pts.forEach((z,i)=>{ const x=X(z,2.1),y=Y(z)-1.0*scale(z); i?g.lineTo(x,y):g.moveTo(x,y); }); g.stroke();
+  }
+  // 枕木
+  g.fillStyle="#5b4a3a";
+  for(let z=zNear+(0.6-(pos%0.6));z<150;z+=0.6){
+    const y=Y(z), h=Math.max(1,0.18*scale(z)*0.35);
+    g.fillRect(X(z,-1.3),y-h/2,X(z,1.3)-X(z,-1.3),h);
+  }
+  // 鋼軌
+  g.strokeStyle="#d0d4d8"; g.lineWidth=Math.max(1.5,W/300);
+  for(const m of [-0.75,0.75]){ g.beginPath(); zs.forEach((z,i)=>{ const x=X(z,m),y=Y(z); i?g.lineTo(x,y):g.moveTo(x,y); }); g.stroke(); }
+  // 電桿（每 50 m，右側）
+  g.strokeStyle="#555";
+  for(let s=Math.ceil((pos+zNear)/50)*50; s<pos+500; s+=50){
+    const z=s-pos, sc=scale(z), x=X(z,3.2), y=Y(z);
+    g.lineWidth=Math.max(1,0.3*sc); g.beginPath(); g.moveTo(x,y); g.lineTo(x,y-7*sc); g.stroke();
+    g.lineWidth=Math.max(1,0.12*sc); g.beginPath(); g.moveTo(x,y-6.5*sc); g.lineTo(X(z,-0.5),y-6.5*sc); g.stroke();
+  }
+  // 速限標誌（左側）
+  for(const L of ROUTE.limits){ const z=L.from-pos; if(z>zNear && z<400){
+    const sc=scale(z), x=X(z,-2.6), y=Y(z), r=0.6*sc;
+    g.fillStyle="#333"; g.fillRect(x-0.05*sc,y-2.2*sc,0.1*sc,2.2*sc);
+    g.fillStyle="#fff"; g.fillRect(x-r,y-3.4*sc,2*r,1.2*sc);
+    g.fillStyle="#000"; g.font=`bold ${Math.max(6,0.8*sc)}px sans-serif`; g.textAlign="center"; g.textBaseline="middle";
+    g.fillText(L.v,x,y-2.8*sc);
+  }}
+  // 停車位置標（右側）
+  { const z=ROUTE.stop-pos; if(z>zNear && z<400){ const sc=scale(z), x=X(z,1.6), y=Y(z);
+    g.fillStyle="#e74c3c"; g.fillRect(x-0.35*sc,y-2.4*sc,0.7*sc,0.7*sc);
+    g.fillStyle="#fff"; g.font=`bold ${Math.max(6,0.45*sc)}px sans-serif`; g.textAlign="center"; g.textBaseline="middle"; g.fillText("停",x,y-2.05*sc);
+    g.fillStyle="#333"; g.fillRect(x-0.04*sc,y-1.7*sc,0.08*sc,1.7*sc);
+  }}
+  // 儀表 HUD（左上）
+  const lim=limitAt(pos), over=speed>lim+2, f=Math.max(12,H*0.045);
+  g.fillStyle="#000a"; g.fillRect(f*0.5,f*0.5,f*9.5,f*4.6);
+  g.textAlign="left"; g.textBaseline="top";
+  g.fillStyle=over?"#ff6b5b":"#fff"; g.font=`800 ${f*2}px sans-serif`; g.fillText(speed.toFixed(0),f,f*0.7);
+  g.font=`600 ${f*0.8}px sans-serif`; g.fillStyle="#bbb"; g.fillText("km/h",f*4.2,f*1.7);
+  g.fillStyle=over?"#ff6b5b":"#9fe870"; g.fillText(`速限 ${lim}${over?"  超速！":""}`,f,f*2.9);
+  const dStop=ROUTE.stop-pos; g.fillStyle="#fff";
+  g.fillText(dStop>0?`停車點 ${dStop>=1000?(dStop/1000).toFixed(2)+" km":Math.round(dStop)+" m"}`:`超過停車點 ${Math.round(-dStop)} m`,f,f*3.9);
+  // 風險提示
+  if(risk.on && state==="NORMAL"){ g.fillStyle="#f5c518"; g.font=`700 ${f*0.85}px sans-serif`; g.textAlign="center"; g.fillText("前方減速區段",W/2,H-f*1.6); }
+  if(state==="INTERVENE"){ g.fillStyle="#e74c3cdd"; g.font=`900 ${f*1.6}px sans-serif`; g.textAlign="center"; g.fillText("緊急制動",W/2,H*0.55); }
 }
 
 // ---------- 畫面 ----------
@@ -435,6 +602,10 @@ function updateUI(now){
   const wp = state==="WARNING" ? Math.max(0,1-(now-warnStart)/1000/P.t2) : 0;
   $("barWarn").style.width=wp*100+"%";
   $("cWarn").textContent=counts.warn; $("cInt").textContent=counts.int;
+  const lim=limitAt(pos); $("vLimit").textContent=lim+" km/h"; $("vLimit").style.color=speed>lim+2?"var(--red)":"";
+  const d=ROUTE.stop-pos; $("vStop").textContent=d>=0?Math.round(d)+" m":"超過 "+Math.round(-d)+" m";
+  $("riskTip").textContent=risk.text;
+  drawCab();
 }
 function draw(res){
   ctx.clearRect(0,0,canvas.width,canvas.height);
